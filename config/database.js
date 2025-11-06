@@ -25,6 +25,26 @@ async function initializeDatabase() {
     )`);
     console.log('✅ Users table ready');
 
+    // Create payment_methods table
+    await db.runAsync(`CREATE TABLE IF NOT EXISTS payment_methods (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      method_type TEXT NOT NULL CHECK(method_type IN ('bank', 'digital_wallet', 'mobile_money')),
+      provider_name TEXT NOT NULL,
+      account_name TEXT,
+      account_number TEXT,
+      bank_name TEXT,
+      branch_code TEXT,
+      wallet_address TEXT,
+      phone_number TEXT,
+      is_default INTEGER DEFAULT 0,
+      is_verified INTEGER DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users (id)
+    )`);
+    console.log('✅ Payment methods table ready');
+
     // Create p2p_ads table
     await db.runAsync(`CREATE TABLE IF NOT EXISTS p2p_ads (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -51,13 +71,57 @@ async function initializeDatabase() {
       buyer_id INTEGER NOT NULL,
       amount REAL NOT NULL,
       total_price REAL NOT NULL,
-      status TEXT DEFAULT 'pending' CHECK(status IN ('pending', 'paid', 'completed', 'disputed', 'cancelled')),
+      status TEXT DEFAULT 'pending' CHECK(status IN ('pending', 'paid', 'completed', 'disputed', 'cancelled', 'expired')),
       countdown_end DATETIME,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (ad_id) REFERENCES p2p_ads (id),
       FOREIGN KEY (buyer_id) REFERENCES users (id)
     )`);
     console.log('✅ Orders table ready');
+
+    // Create escrow_transactions table
+    await db.runAsync(`CREATE TABLE IF NOT EXISTS escrow_transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER NOT NULL,
+      buyer_id INTEGER NOT NULL,
+      seller_id INTEGER NOT NULL,
+      amount REAL NOT NULL,
+      currency TEXT NOT NULL,
+      status TEXT DEFAULT 'held' CHECK(status IN ('held', 'released', 'refunded', 'disputed', 'cancelled')),
+      held_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      released_at DATETIME,
+      released_by INTEGER,
+      release_reason TEXT,
+      auto_release_at DATETIME,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (order_id) REFERENCES orders (id),
+      FOREIGN KEY (buyer_id) REFERENCES users (id),
+      FOREIGN KEY (seller_id) REFERENCES users (id),
+      FOREIGN KEY (released_by) REFERENCES users (id)
+    )`);
+    console.log('✅ Escrow transactions table ready');
+
+    // Create payment_confirmations table
+    await db.runAsync(`CREATE TABLE IF NOT EXISTS payment_confirmations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER NOT NULL,
+      buyer_id INTEGER NOT NULL,
+      payment_method_id INTEGER NOT NULL,
+      transaction_reference TEXT,
+      amount_paid REAL NOT NULL,
+      currency TEXT NOT NULL,
+      payment_proof TEXT,
+      status TEXT DEFAULT 'pending' CHECK(status IN ('pending', 'confirmed', 'rejected')),
+      confirmed_by INTEGER,
+      confirmed_at DATETIME,
+      rejection_reason TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (order_id) REFERENCES orders (id),
+      FOREIGN KEY (buyer_id) REFERENCES users (id),
+      FOREIGN KEY (payment_method_id) REFERENCES payment_methods (id),
+      FOREIGN KEY (confirmed_by) REFERENCES users (id)
+    )`);
+    console.log('✅ Payment confirmations table ready');
 
     // Check if chat_messages table exists and needs migration
     const chatTableExists = await db.tableExistsAsync('chat_messages');
@@ -92,7 +156,30 @@ async function initializeDatabase() {
       console.log('✅ Chat messages table created with file support');
     }
 
-    // Create admin_settings table for future use
+    // Create enhanced disputes table
+    await db.runAsync(`CREATE TABLE IF NOT EXISTS disputes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER NOT NULL,
+      raised_by INTEGER NOT NULL,
+      dispute_type TEXT NOT NULL CHECK(dispute_type IN ('payment_issue', 'non_delivery', 'wrong_amount', 'other')),
+      reason TEXT NOT NULL,
+      description TEXT,
+      evidence TEXT,
+      status TEXT DEFAULT 'open' CHECK(status IN ('open', 'resolved', 'cancelled', 'escalated')),
+      resolution TEXT,
+      resolved_by INTEGER,
+      resolved_at DATETIME,
+      winner_id INTEGER,
+      refund_amount REAL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (order_id) REFERENCES orders (id),
+      FOREIGN KEY (raised_by) REFERENCES users (id),
+      FOREIGN KEY (resolved_by) REFERENCES users (id),
+      FOREIGN KEY (winner_id) REFERENCES users (id)
+    )`);
+    console.log('✅ Enhanced disputes table ready');
+
+    // Create admin_settings table
     await db.runAsync(`CREATE TABLE IF NOT EXISTS admin_settings (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       setting_key TEXT UNIQUE NOT NULL,
@@ -102,36 +189,22 @@ async function initializeDatabase() {
     )`);
     console.log('✅ Admin settings table ready');
     
-    // Insert default settings
+    // Insert default settings including escrow settings
     const defaultSettings = [
       ['max_file_size', '10485760', 'Maximum file size in bytes (10MB)'],
       ['allowed_file_types', 'jpg,jpeg,png,gif,pdf,doc,docx,txt', 'Allowed file types for upload'],
       ['order_timeout_minutes', '30', 'Order completion timeout in minutes'],
-      ['trade_fee_percentage', '0.5', 'Platform trade fee percentage']
+      ['trade_fee_percentage', '0.5', 'Platform trade fee percentage'],
+      ['escrow_auto_release_hours', '24', 'Auto release escrow after confirmation (hours)'],
+      ['dispute_resolution_hours', '72', 'Max time for dispute resolution (hours)'],
+      ['max_payment_methods_per_user', '5', 'Maximum payment methods per user']
     ];
     
     for (const setting of defaultSettings) {
       await db.runAsync(`INSERT OR IGNORE INTO admin_settings (setting_key, setting_value, description) VALUES (?, ?, ?)`, setting);
     }
 
-    // Create disputes table for future use
-    await db.runAsync(`CREATE TABLE IF NOT EXISTS disputes (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      order_id INTEGER NOT NULL,
-      raised_by INTEGER NOT NULL,
-      reason TEXT NOT NULL,
-      status TEXT DEFAULT 'open' CHECK(status IN ('open', 'resolved', 'cancelled')),
-      resolution TEXT,
-      resolved_by INTEGER,
-      resolved_at DATETIME,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (order_id) REFERENCES orders (id),
-      FOREIGN KEY (raised_by) REFERENCES users (id),
-      FOREIGN KEY (resolved_by) REFERENCES users (id)
-    )`);
-    console.log('✅ Disputes table ready');
-
-    // Create notifications table for future use
+    // Create notifications table
     await db.runAsync(`CREATE TABLE IF NOT EXISTS notifications (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL,
